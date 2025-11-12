@@ -1,0 +1,137 @@
+/*
+ * ESP32 Test Code: MPU6050 + DS3231 RTC + 0.96" OLED Display
+ * Reads accelerometer/gyro/temp from MPU6050, time from DS3231 RTC,
+ * displays on OLED (128x64) and Serial Monitor.
+ * 
+ * Wiring (I2C Bus):
+ * - SDA: GPIO21 (all devices)
+ * - SCL: GPIO22 (all devices)
+ * - VCC: 3.3V (all)
+ * - GND: Shared GND
+ * MPU6050: AD0 pin to VCC for address 0x69 (avoids RTC 0x68 conflict)
+ * 
+ * Libraries (Install via Arduino IDE Library Manager):
+ * - Adafruit MPU6050
+ * - Adafruit Unified Sensor (auto-dep)
+ * - Adafruit SSD1306
+ * - RTClib (Adafruit)
+ * 
+ * Upload: Select ESP32 Dev Module, 115200 baud Serial Monitor.
+ * Expected: OLED shows time/temp/accel; Serial logs every 2s.
+ */
+
+#include <Wire.h>               // I2C
+#include <RTClib.h>             // DS3231 RTC
+#include <Adafruit_SSD1306.h>   // OLED SSD1306
+#include <Adafruit_MPU6050.h>   // MPU6050
+#include <Adafruit_Sensor.h>    // MPU dep
+
+// I2C Pins
+#define SDA_PIN 21
+#define SCL_PIN 22
+
+// OLED Config
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
+#define OLED_RESET -1  // No reset pin
+#define SCREEN_ADDR 0x3C  // Common I2C addr
+
+// Objects
+RTC_DS3231 rtc;
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
+Adafruit_MPU6050 mpu;
+
+void setup() {
+  Serial.begin(115200);
+  Serial.println("ESP32: MPU6050 + RTC + OLED Test Starting...");
+
+  // Init I2C
+  Wire.begin(SDA_PIN, SCL_PIN);
+
+  // Init RTC
+  if (!rtc.begin()) {
+    Serial.println("ERROR: Couldn't find RTC!");
+    while (1) delay(10);
+  }
+  if (rtc.lostPower()) {
+    Serial.println("RTC lost power—setting to compile time");
+    rtc.adjust(DateTime(F(__DATE__), F(__TIME__)));
+  }
+  Serial.println("RTC OK");
+
+  // Init OLED
+  if (!display.begin(SSD1306_SWITCHCAPVCC, SCREEN_ADDR)) {
+    Serial.println("ERROR: SSD1306 allocation failed!");
+    while (1) delay(10);
+  }
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  display.setCursor(0, 0);
+  display.println("ESP32 Test");
+  display.println("MPU + RTC + OLED");
+  display.display();
+  Serial.println("OLED OK");
+  delay(2000);
+
+  // Init MPU (try 0x69 first for AD0 high)
+  if (!mpu.begin(0x69)) {
+    Serial.println("MPU not at 0x69, trying 0x68...");
+    if (!mpu.begin(0x68)) {
+      Serial.println("ERROR: Failed to find MPU6050!");
+      while (1) delay(10);
+    }
+  }
+  mpu.setAccelerometerRange(MPU6050_RANGE_8_G);
+  mpu.setGyroRange(MPU6050_RANGE_500_DEG);
+  mpu.setFilterBandwidth(MPU6050_BAND_21_HZ);
+  Serial.println("MPU OK");
+
+  Serial.println("All init complete! Readings every 2s...");
+  display.clearDisplay();
+}
+
+void loop() {
+  // Read RTC
+  DateTime now = rtc.now();
+  char timeStr[32];
+  sprintf(timeStr, "%02d/%02d/%04d %02d:%02d:%02d", 
+          now.month(), now.day(), now.year(), now.hour(), now.minute(), now.second());
+
+  // Read MPU
+  sensors_event_t accel, gyro, tempEvent;
+  mpu.getEvent(&accel, &gyro, &tempEvent);
+
+  // Convert accel to g
+  float ax_g = accel.acceleration.x / 9.81;
+  float ay_g = accel.acceleration.y / 9.81;
+  float az_g = accel.acceleration.z / 9.81;
+
+  // Serial Output
+  Serial.println("=== Readings ===");
+  Serial.print("Time: "); Serial.println(timeStr);
+  Serial.print("MPU Temp: "); Serial.print(tempEvent.temperature); Serial.println(" °C");
+  Serial.print("Accel (g): X="); Serial.print(ax_g, 2);
+  Serial.print(" Y="); Serial.print(ay_g, 2);
+  Serial.print(" Z="); Serial.println(az_g, 2);
+  Serial.print("Gyro (rad/s): X="); Serial.print(gyro.gyro.x, 2);
+  Serial.print(" Y="); Serial.print(gyro.gyro.y, 2);
+  Serial.print(" Z="); Serial.println(gyro.gyro.z, 2);
+  Serial.println("================");
+
+  // OLED Display (Compact Layout)
+  display.clearDisplay();
+  display.setCursor(0, 0);
+  display.println("ESP32 Sensors");
+  display.drawLine(0, 10, 128, 10, SSD1306_WHITE);  // Separator
+  display.setCursor(0, 15);
+  display.print("Time: "); display.println(timeStr);
+  display.setCursor(0, 30);
+  display.print("Temp: "); display.print(tempEvent.temperature, 1); display.println("C");
+  display.setCursor(0, 40);
+  display.print("Acc: "); display.print(ax_g, 1); display.print("/");
+  display.print(ay_g, 1); display.print("/"); display.println(az_g, 1); display.print("g");
+  display.display();
+
+  delay(2000);  // Update every 2 seconds
+}
